@@ -1,6 +1,16 @@
-alias: Flash Light
+alias: Color Flash
 description: |
-  Flash any light, bulb, switch, or plug (single, multiple, or area)
+  Color flash any light, bulb, switch, or plug (single, multiple, or area)
+  If the entity doesn't support color, the state is instead toggled twice to create a flash.
+  By default, the flash is blue and the entity will return to its previous state afterward.
+
+  The final state, final color, and whether it's on, off, or restored to the original state can be set in the ui
+  as fields, including a color picker.
+
+  Caveats:
+    If you try to run this on an area, ALL the lights in that area will flash. This includes things like leds on switches. 
+    This ended up not being very useful for my purposeses, but might be if you're using this as some kind of warning.
+
 
   Usage examples:
 

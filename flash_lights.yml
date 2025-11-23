@@ -1,0 +1,283 @@
+alias: Flash Light
+description: |
+  Flash any light, bulb, switch, or plug (single, multiple, or area)
+
+  Usage examples:
+
+  Single entity:
+    entity_id: light.bedroom
+
+  Multiple entities:
+    entity_id:
+      - light.bedroom
+      - light.hallway
+
+  Single area/room:
+    area_id: living_room
+
+  Multiple areas:
+    area_id:
+      - living_room
+      - kitchen
+
+  Custom flash color (RGB 0-255, defaults to blue):
+    entity_id: light.bedroom
+    flash_color: "[255, 0, 0]"
+
+  Leave lights on after flash with specific color:
+    entity_id: light.bedroom
+    flash_color: "[255, 165, 0]"
+    final_state: "on"
+    final_color: "[255, 200, 150]"
+
+  Turn lights off after flash:
+    entity_id: light.bedroom
+    final_state: "off"
+
+  // Created with the help of Claude //
+fields:
+  entity_id:
+    description: Single entity ID or list of entity IDs to flash
+    example: light.bedroom
+    selector:
+      entity:
+        multiple: true
+        filter:
+          - domain: light
+          - domain: switch
+  area_id:
+    description: >-
+      Single area or multiple areas to flash all lights in (alternative to
+      entity_id)
+    example: living_room
+    selector:
+      area:
+        multiple: true
+  flash_color:
+    description: RGB color for the flash (defaults to blue if not specified)
+    example: "[255, 0, 0]"
+    selector:
+      color_rgb: {}
+  final_state:
+    description: Final state after flash (restore original, force on, or force off)
+    example: restore
+    default: restore
+    selector:
+      select:
+        options:
+          - label: Restore original state
+            value: restore
+          - label: Turn on
+            value: "on"
+          - label: Turn off
+            value: "off"
+  final_color:
+    description: >-
+      Optional RGB color to set lights to after flashing (only if final_state is
+      "on" or light was originally on)
+    example: "[255, 200, 150]"
+    selector:
+      color_rgb: {}
+mode: parallel
+max: 10
+sequence:
+  - variables:
+      target_entities: |
+        {% if entity_id is defined %}
+          {% if entity_id is string %}
+            {{ [entity_id] }}
+          {% else %}
+            {{ entity_id }}
+          {% endif %}
+        {% elif area_id is defined %}
+          {% set ns = namespace(entities=[]) %}
+          {% if area_id is string %}
+            {% set areas = [area_id] %}
+          {% else %}
+            {% set areas = area_id %}
+          {% endif %}
+          {% for area in areas %}
+            {% set ns.entities = ns.entities + (area_entities(area) | select('match', '^(light|switch)\\.') | list) %}
+          {% endfor %}
+          {{ ns.entities }}
+        {% else %}
+          []
+        {% endif %}
+      flash_color_rgb: "{{ flash_color if flash_color is defined else [0, 0, 255] }}"
+      final_state_mode: "{{ final_state if final_state is defined else 'restore' }}"
+      entity_states: |
+        {% set ns = namespace(states={}) %}
+        {% for entity in target_entities %}
+          {% set ns.states = dict(ns.states, **{entity: {
+            'state': states(entity),
+            'brightness': state_attr(entity, 'brightness'),
+            'rgb': state_attr(entity, 'rgb_color'),
+            'xy': state_attr(entity, 'xy_color'),
+            'color_temp': state_attr(entity, 'color_temp'),
+            'is_light': entity.startswith('light.'),
+            'supports_color': state_attr(entity, 'supported_color_modes') is not none and ('rgb' in state_attr(entity, 'supported_color_modes') or 'xy' in state_attr(entity, 'supported_color_modes'))
+          }}) %}
+        {% endfor %}
+        {{ ns.states }}
+      color_lights: |
+        {% set ns = namespace(lights=[]) %}
+        {% for entity in target_entities %}
+          {% if entity.startswith('light.') and entity_states[entity].supports_color %}
+            {% set ns.lights = ns.lights + [entity] %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.lights }}
+      non_color_lights: |
+        {% set ns = namespace(lights=[]) %}
+        {% for entity in target_entities %}
+          {% if entity.startswith('light.') and not entity_states[entity].supports_color %}
+            {% set ns.lights = ns.lights + [entity] %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.lights }}
+      switches: |
+        {% set ns = namespace(switches=[]) %}
+        {% for entity in target_entities %}
+          {% if entity.startswith('switch.') %}
+            {% set ns.switches = ns.switches + [entity] %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.switches }}
+  - parallel:
+      - if:
+          - condition: template
+            value_template: "{{ color_lights | length > 0 }}"
+        then:
+          - target:
+              entity_id: "{{ color_lights }}"
+            data:
+              rgb_color: "{{ flash_color_rgb }}"
+              brightness: 255
+            action: light.turn_on
+          - delay:
+              seconds: 1
+          - target:
+              entity_id: "{{ color_lights }}"
+            action: light.turn_off
+          - delay:
+              milliseconds: 300
+      - if:
+          - condition: template
+            value_template: "{{ non_color_lights | length > 0 }}"
+        then:
+          - delay:
+              milliseconds: 300
+          - target:
+              entity_id: "{{ non_color_lights }}"
+            data:
+              brightness: 255
+            action: light.toggle
+          - delay:
+              milliseconds: 600
+          - target:
+              entity_id: "{{ non_color_lights }}"
+            action: light.toggle
+          - delay:
+              milliseconds: 300
+      - if:
+          - condition: template
+            value_template: "{{ switches | length > 0 }}"
+        then:
+          - target:
+              entity_id: "{{ switches }}"
+            action: homeassistant.toggle
+          - delay:
+              milliseconds: 500
+          - target:
+              entity_id: "{{ switches }}"
+            action: homeassistant.toggle
+          - delay:
+              milliseconds: 500
+  - repeat:
+      for_each: "{{ target_entities }}"
+      sequence:
+        - variables:
+            current_entity: "{{ repeat.item }}"
+            original_state: "{{ entity_states[current_entity].state }}"
+            original_brightness: "{{ entity_states[current_entity].brightness }}"
+            original_rgb: "{{ entity_states[current_entity].rgb }}"
+            original_xy: "{{ entity_states[current_entity].xy }}"
+            original_color_temp: "{{ entity_states[current_entity].color_temp }}"
+            is_light: "{{ entity_states[current_entity].is_light }}"
+            supports_color: "{{ entity_states[current_entity].supports_color }}"
+        - choose:
+            - conditions:
+                - condition: template
+                  value_template: "{{ final_state_mode == 'off' }}"
+              sequence:
+                - target:
+                    entity_id: "{{ current_entity }}"
+                  action: homeassistant.turn_off
+            - conditions:
+                - condition: template
+                  value_template: "{{ final_state_mode == 'on' }}"
+              sequence:
+                - choose:
+                    - conditions:
+                        - condition: template
+                          value_template: >-
+                            {{ is_light and final_color is defined and
+                            supports_color }}
+                      sequence:
+                        - target:
+                            entity_id: "{{ current_entity }}"
+                          data:
+                            rgb_color: "{{ final_color }}"
+                            brightness: 255
+                          action: light.turn_on
+                    - conditions:
+                        - condition: template
+                          value_template: "{{ is_light }}"
+                      sequence:
+                        - target:
+                            entity_id: "{{ current_entity }}"
+                          data:
+                            brightness: 255
+                          action: light.turn_on
+                  default:
+                    - target:
+                        entity_id: "{{ current_entity }}"
+                      action: homeassistant.turn_on
+            - conditions:
+                - condition: template
+                  value_template: >-
+                    {{ final_state_mode == 'restore' and original_state == 'off'
+                    }}
+              sequence:
+                - target:
+                    entity_id: "{{ current_entity }}"
+                  action: homeassistant.turn_off
+            - conditions:
+                - condition: template
+                  value_template: >-
+                    {{ final_state_mode == 'restore' and original_state == 'on'
+                    and is_light }}
+              sequence:
+                - target:
+                    entity_id: "{{ current_entity }}"
+                  data: |
+                    {% set data = {} %}
+                    {% if original_brightness %}
+                      {% set data = dict(data, brightness=original_brightness) %}
+                    {% endif %}
+                    {% if final_color is defined and supports_color %}
+                      {% set data = dict(data, rgb_color=final_color) %}
+                    {% elif original_rgb %}
+                      {% set data = dict(data, rgb_color=original_rgb) %}
+                    {% elif original_xy %}
+                      {% set data = dict(data, xy_color=original_xy) %}
+                    {% elif original_color_temp %}
+                      {% set data = dict(data, color_temp=original_color_temp) %}
+                    {% endif %}
+                    {{ data }}
+                  action: light.turn_on
+          default:
+            - target:
+                entity_id: "{{ current_entity }}"
+              action: homeassistant.turn_on
+
